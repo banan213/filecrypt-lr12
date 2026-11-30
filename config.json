@@ -1,0 +1,7 @@
+{
+  "addr": "127.0.0.1:8080",
+  "max_request_bytes": 22020096,
+  "read_timeout_seconds": 15,
+  "write_timeout_seconds": 30,
+  "max_concurrent": 2
+}
