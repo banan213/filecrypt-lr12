@@ -33,10 +33,23 @@ for (const mode of ['encrypt', 'decrypt']) {
     event.preventDefault();
     const form = event.target, status = form.querySelector('[role=status]'), button = form.querySelector('button');
     const body = new FormData(form), file = body.get('file'), key = body.get('key');
-    const limit = mode === 'encrypt' ? 20971520 : 20972068;
-    if (file.size > limit || key.size > 16384) { status.textContent = 'Перевищено ліміт файла або ключа.'; return; }
     button.disabled = true; status.textContent = 'Обробка…';
     try {
+      const limits = document.querySelector('main').dataset;
+      let fileLimit = Number(limits.maxFile);
+      if (mode === 'decrypt') {
+        let wrappedBytes = 512;
+        if (file.size >= 8) {
+          const header = new DataView(await file.slice(0, 8).arrayBuffer());
+          const size = header.getUint16(6);
+          if ([256, 384, 512].includes(size)) wrappedBytes = size;
+        }
+        fileLimit += 36 + wrappedBytes;
+      }
+      if (file.size > fileLimit || key.size > Number(limits.maxKey)) {
+        status.textContent = 'Перевищено ліміт файла або ключа.';
+        return;
+      }
       const response = await post('/api/' + mode, body), result = await response.arrayBuffer();
       download(result, mode === 'encrypt' ? 'encrypted.l09f' : 'restored.bin');
       status.textContent = `Готово. ${result.byteLength} байт. ${response.headers.get('X-Crypto-Scheme')}`;

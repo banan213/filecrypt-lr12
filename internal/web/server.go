@@ -2,9 +2,11 @@ package web
 
 import (
 	"embed"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"mime"
@@ -19,6 +21,8 @@ import (
 //go:embed index.html app.js style.css
 var assets embed.FS
 
+var indexPage = template.Must(template.ParseFS(assets, "index.html"))
+
 const MaxRequest = 21 * 1024 * 1024
 const MaxKey = 16 * 1024
 
@@ -26,13 +30,15 @@ type Config struct {
 	Addr          string
 	TempRoot      string
 	MaxRequest    int64
+	MaxFile       int
+	MaxKey        int
 	ReadTimeout   time.Duration
 	WriteTimeout  time.Duration
 	MaxConcurrent int
 }
 
 func DefaultConfig() Config {
-	return Config{"127.0.0.1:8080", "", MaxRequest, 15 * time.Second, 30 * time.Second, 2}
+	return Config{Addr: "127.0.0.1:8080", MaxRequest: MaxRequest, MaxFile: cryptobox.MaxFile, MaxKey: MaxKey, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, MaxConcurrent: 2}
 }
 
 type app struct {
@@ -76,6 +82,11 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 			file = "style.css"
 		}
 		if file != "" {
+			if file == "index.html" {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_ = indexPage.Execute(w, a.cfg)
+				return
+			}
 			b, e := assets.ReadFile(file)
 			if e != nil {
 				fail(w, 500, "ресурс недоступний")
@@ -115,6 +126,10 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 		// No request payload is allowed; generation parameters are server controlled.
 		b, e := io.ReadAll(r.Body)
 		if e != nil {
+			if errors.Is(e, os.ErrDeadlineExceeded) {
+				fail(w, http.StatusRequestTimeout, "час читання запиту вичерпано")
+				return
+			}
 			fail(w, 413, "перевищено ліміт запиту")
 			return
 		}
@@ -131,12 +146,14 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(k)
 		return
 	}
-	file, key, e := readParts(r)
+	file, key, e := readParts(r, a.cfg)
 	defer clear(file)
 	defer clear(key)
 	if e != nil {
 		var large *http.MaxBytesError
-		if errors.As(e, &large) {
+		if errors.Is(e, os.ErrDeadlineExceeded) {
+			fail(w, http.StatusRequestTimeout, "час читання запиту вичерпано")
+		} else if errors.As(e, &large) {
 			fail(w, 413, "перевищено ліміт запиту")
 		} else {
 			fail(w, 400, "потрібні рівно два файлові поля file і key в межах лімітів")
@@ -146,13 +163,20 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 	var result []byte
 	name := "encrypted.l09f"
 	if r.URL.Path == "/api/encrypt" {
-		if len(file) > cryptobox.MaxFile {
-			fail(w, 413, "файл перевищує 20 MiB")
+		if len(file) > a.cfg.MaxFile {
+			fail(w, 413, "файл перевищує встановлену межу")
 			return
 		}
 		result, e = cryptobox.Encrypt(file, key)
 	} else {
-		if len(file) > cryptobox.MaxContainer {
+		limit := a.cfg.MaxFile + 548
+		if len(file) >= 8 {
+			k := int(binary.BigEndian.Uint16(file[6:8]))
+			if k == 256 || k == 384 || k == 512 {
+				limit = a.cfg.MaxFile + 36 + k
+			}
+		}
+		if len(file) > limit {
 			fail(w, 413, "контейнер перевищує ліміт")
 			return
 		}
@@ -189,7 +213,7 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Result-Bytes", strconv.Itoa(len(result)))
 	_, _ = io.Copy(w, f) // A disconnect still runs deferred cleanup.
 }
-func readParts(r *http.Request) (file, key []byte, err error) {
+func readParts(r *http.Request, cfg Config) (file, key []byte, err error) {
 	mr, e := r.MultipartReader()
 	if e != nil {
 		return nil, nil, e
@@ -208,9 +232,9 @@ func readParts(r *http.Request) (file, key []byte, err error) {
 			return file, key, fmt.Errorf("unexpected part")
 		}
 		seen[name] = true
-		limit := int64(cryptobox.MaxContainer)
+		limit := int64(cfg.MaxFile + 548)
 		if name == "key" {
-			limit = MaxKey
+			limit = int64(cfg.MaxKey)
 		}
 		b, e := io.ReadAll(io.LimitReader(p, limit+1))
 		_ = p.Close()

@@ -1,6 +1,8 @@
 {
   "addr": "127.0.0.1:8080",
   "max_request_bytes": 22020096,
+  "max_file_bytes": 20971520,
+  "max_key_bytes": 16384,
   "read_timeout_seconds": 15,
   "write_timeout_seconds": 30,
   "max_concurrent": 2
