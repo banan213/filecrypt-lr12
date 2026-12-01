@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "app_revision": "2ceb2fc2c2bf4133555b28543f0e211f1b344e51",
+  "app_sha256": "2164557aa178212f667c2e6b32685c66adcd901a637f66c313326b5c702cf4d2",
+  "file_bytes": 1048576,
+  "rsa_bits": 3072,
+  "workers": 2,
+  "pilot_per_worker": 3,
+  "main_per_worker": 100,
+  "main_runs": 3,
+  "warmup_per_worker": 1,
+  "reset_pause_seconds": 2,
+  "http_timeout_seconds": 5,
+  "run_limit_seconds": 60,
+  "sample_interval_ms": 100,
+  "rss_stop_bytes": 1073741824,
+  "correctness": "two HTTP 200 responses, expected names and lengths, exact restored bytes, empty run-owned session directory after all replies",
+  "mode": "closed-loop, one outstanding HTTP request per worker; encrypt then decrypt, local owned child process only",
+  "p95": "nearest rank ceil(.95*n), per run, successful full cycles",
+  "performance_acceptance_threshold": null
+}
