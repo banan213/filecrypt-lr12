@@ -4,7 +4,7 @@ FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG APP_VERSION=1.2.0
+ARG APP_VERSION=1.2.1
 ARG APP_COMMIT=unknown
 ARG APP_BUILD_TIME=unknown
 
@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
-ARG APP_VERSION=1.2.0
+ARG APP_VERSION=1.2.1
 ARG APP_COMMIT=unknown
 ARG APP_BUILD_TIME=unknown
 

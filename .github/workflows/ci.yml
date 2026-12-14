@@ -235,7 +235,7 @@ jobs:
         run: |
           mkdir -p artifacts/image
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          APP_VERSION="1.2.0+${SHORT_SHA}"
+          APP_VERSION="1.2.1+${SHORT_SHA}"
           BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           LOCAL_TAG="filecrypt-verified:sha-${SHORT_SHA}"
 
