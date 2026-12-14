@@ -273,7 +273,7 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 	var result []byte
 	name := "encrypted.l09f"
 	if r.URL.Path == "/api/encrypt" {
-		if len(file) > a.cfg.MaxFile {
+		if len(file) >= a.cfg.MaxFile {
 			fail(w, 413, "файл перевищує встановлену межу")
 			return
 		}
