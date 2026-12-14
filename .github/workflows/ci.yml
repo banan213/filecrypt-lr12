@@ -194,13 +194,13 @@ jobs:
           sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
           rm -f /tmp/gitleaks.tar.gz
 
-      - name: Run SCA scan
-        shell: bash
-        run: bash scripts/scan-sca.sh
-
       - name: Run secret scan
         shell: bash
         run: bash scripts/scan-secrets.sh
+
+      - name: Run SCA scan
+        shell: bash
+        run: bash scripts/scan-sca.sh
 
       - name: Upload SCA and secrets artifacts
         if: always()

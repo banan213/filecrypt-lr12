@@ -41,6 +41,8 @@ PY
 cat "${ART_DIR}/secrets-summary.json"
 if [ "${RC}" -ne 0 ]; then
   echo "[scan-secrets] FAILED: potential secrets detected or scanner error (rc=${RC})" >&2
+  cat "${ART_DIR}/gitleaks-stderr.txt" >&2 || true
+  cat "${REPORT}" >&2 || true
   exit "${RC}"
 fi
 
