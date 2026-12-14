@@ -111,8 +111,9 @@ jobs:
       - name: Install Playwright and Chromium
         shell: bash
         run: |
-          npm install --no-audit --no-fund
-          npx playwright install chromium --with-deps
+          mkdir -p artifacts/e2e
+          npm install --no-audit --no-fund | tee artifacts/e2e/npm-install.log
+          npx playwright install chromium | tee artifacts/e2e/playwright-install.log
 
       - name: Run browser E2E suite
         shell: bash
