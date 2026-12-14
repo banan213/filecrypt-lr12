@@ -1,0 +1,9 @@
+# Build outputs and runtime artifacts
+/filecrypt
+/filecrypt.exe
+/artifacts/
+/node_modules/
+/.env
+/.env.local
+*.tar
+*.log

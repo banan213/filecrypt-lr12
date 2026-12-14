@@ -1,0 +1,21 @@
+{
+  "production_sources": [
+    "cmd/server/main.go",
+    "internal/cryptobox/box.go",
+    "internal/web/app.js",
+    "internal/web/server.go"
+  ],
+  "test_sources": [
+    "internal/cryptobox/box_test.go",
+    "internal/cryptobox/exchange_test.go",
+    "internal/cryptobox/lr10_test.go",
+    "internal/web/lr10_test.go",
+    "internal/web/lr12_test.go",
+    "internal/web/schema_test.go",
+    "internal/web/server_test.go",
+    "scripts/test-browser.cjs",
+    "scripts/test-config.cjs",
+    "scripts/test-process.cjs",
+    "scripts/test-server.cjs"
+  ]
+}

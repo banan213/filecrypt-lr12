@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"lab09/filecrypt/internal/cryptobox"
@@ -26,19 +27,41 @@ var indexPage = template.Must(template.ParseFS(assets, "index.html"))
 const MaxRequest = 21 * 1024 * 1024
 const MaxKey = 16 * 1024
 
+type BuildInfo struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildTime string `json:"build_time"`
+}
+
 type Config struct {
-	Addr          string
-	TempRoot      string
-	MaxRequest    int64
-	MaxFile       int
-	MaxKey        int
-	ReadTimeout   time.Duration
-	WriteTimeout  time.Duration
-	MaxConcurrent int
+	Addr           string
+	TempRoot       string
+	MaxRequest     int64
+	MaxFile        int
+	MaxKey         int
+	ReadTimeout    time.Duration
+	WriteTimeout   time.Duration
+	MaxConcurrent  int
+	AllowedHosts   []string
+	AllowedOrigins []string
+	Build          BuildInfo
 }
 
 func DefaultConfig() Config {
-	return Config{Addr: "127.0.0.1:8080", MaxRequest: MaxRequest, MaxFile: cryptobox.MaxFile, MaxKey: MaxKey, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, MaxConcurrent: 2}
+	return Config{
+		Addr:          "127.0.0.1:8080",
+		MaxRequest:    MaxRequest,
+		MaxFile:       cryptobox.MaxFile,
+		MaxKey:        MaxKey,
+		ReadTimeout:   15 * time.Second,
+		WriteTimeout:  30 * time.Second,
+		MaxConcurrent: 2,
+		Build: BuildInfo{
+			Version:   "dev",
+			Commit:    "unknown",
+			BuildTime: "unknown",
+		},
+	}
 }
 
 type app struct {
@@ -48,8 +71,54 @@ type app struct {
 }
 
 func New(cfg Config, logger *log.Logger) http.Handler {
+	if cfg.Build.Version == "" {
+		cfg.Build.Version = "dev"
+	}
+	if cfg.Build.Commit == "" {
+		cfg.Build.Commit = "unknown"
+	}
+	if cfg.Build.BuildTime == "" {
+		cfg.Build.BuildTime = "unknown"
+	}
 	a := &app{cfg, make(chan struct{}, cfg.MaxConcurrent), logger}
 	return http.HandlerFunc(a.serve)
+}
+func (a *app) isAllowedHost(host string) bool {
+	if len(a.cfg.AllowedHosts) == 0 {
+		return host == a.cfg.Addr
+	}
+	for _, allowed := range a.cfg.AllowedHosts {
+		if strings.EqualFold(host, allowed) {
+			return true
+		}
+	}
+	return false
+}
+func (a *app) isAllowedOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	if len(a.cfg.AllowedOrigins) == 0 {
+		return origin == "http://"+a.cfg.Addr
+	}
+	for _, allowed := range a.cfg.AllowedOrigins {
+		if strings.EqualFold(origin, allowed) {
+			return true
+		}
+	}
+	return false
+}
+func (a *app) checkTempStore() error {
+	if a.cfg.TempRoot == "" {
+		return errors.New("temp root not configured")
+	}
+	probe, err := os.CreateTemp(a.cfg.TempRoot, "healthz-*")
+	if err != nil {
+		return err
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	return os.Remove(name)
 }
 func fail(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -67,8 +136,49 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-	if r.Host != a.cfg.Addr {
+	if r.URL.Path == "/healthz" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			fail(w, 405, "потрібен GET")
+			return
+		}
+		if err := a.checkTempStore(); err != nil || a.cfg.MaxConcurrent < 1 {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":     "degraded",
+				"temp_store": "unavailable",
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":         "ok",
+			"temp_store":     "ready",
+			"max_concurrent": a.cfg.MaxConcurrent,
+			"version":        a.cfg.Build.Version,
+			"commit":         a.cfg.Build.Commit,
+		})
+		return
+	}
+	if !a.isAllowedHost(r.Host) {
 		fail(w, 403, "недозволений Host")
+		return
+	}
+	if r.URL.Path == "/version" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			fail(w, 405, "потрібен GET")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"service":    "filecrypt",
+			"version":    a.cfg.Build.Version,
+			"commit":     a.cfg.Build.Commit,
+			"build_time": a.cfg.Build.BuildTime,
+			"scheme":     cryptobox.Scheme,
+		})
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -109,7 +219,7 @@ func (a *app) serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "потрібен POST")
 		return
 	}
-	if r.Header.Get("X-Lab-Request") != "1" || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+a.cfg.Addr) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+	if r.Header.Get("X-Lab-Request") != "1" || !a.isAllowedOrigin(r.Header.Get("Origin")) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 		fail(w, 403, "недозволене джерело запиту")
 		return
 	}

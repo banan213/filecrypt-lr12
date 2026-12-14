@@ -1,0 +1,144 @@
+name: Ephemeral CI DAST (OWASP ZAP Baseline - Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: "Optional GHCR image@sha256:... (blank builds current commit locally)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  dast-ci:
+    name: ZAP Baseline on Ephemeral Docker Network
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run ephemeral container + OWASP ZAP baseline scan
+        shell: bash
+        env:
+          INPUT_IMAGE: ${{ inputs.image_ref }}
+        run: |
+          set -euo pipefail
+          ART_DIR="${PWD}/artifacts/dast"
+          mkdir -p "${ART_DIR}"
+          chmod 777 "${ART_DIR}"
+
+          NET_NAME="dast-net-${GITHUB_RUN_ID}"
+          APP_NAME="filecrypt"
+          IMAGE_TO_SCAN="${INPUT_IMAGE}"
+
+          cleanup() {
+            docker logs "${APP_NAME}" > "${ART_DIR}/app-container.log" 2>&1 || true
+            docker rm -f "${APP_NAME}" >/dev/null 2>&1 || true
+            docker network rm "${NET_NAME}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if [ -z "${IMAGE_TO_SCAN}" ]; then
+            IMAGE_TO_SCAN="filecrypt-dast:${GITHUB_SHA:0:12}"
+            docker build \
+              --build-arg "APP_VERSION=1.2.0-dast" \
+              --build-arg "APP_COMMIT=${GITHUB_SHA}" \
+              --build-arg "APP_BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              -t "${IMAGE_TO_SCAN}" .
+          else
+            docker pull "${IMAGE_TO_SCAN}"
+          fi
+
+          docker network create "${NET_NAME}"
+          docker run -d \
+            --name "${APP_NAME}" \
+            --network "${NET_NAME}" \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+            -p 127.0.0.1:18081:8080 \
+            -e "BIND_HOST=0.0.0.0" \
+            -e "PORT=8080" \
+            -e "ALLOWED_HOSTS=${APP_NAME}:8080,127.0.0.1:18081,localhost:18081" \
+            -e "ALLOWED_ORIGINS=http://${APP_NAME}:8080,http://127.0.0.1:18081" \
+            "${IMAGE_TO_SCAN}"
+
+          READY=0
+          for _ in $(seq 1 40); do
+            if curl -fsS --max-time 2 http://127.0.0.1:18081/healthz > "${ART_DIR}/healthz.json" 2>/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "${READY}" -ne 1 ]; then
+            echo "ERROR: target container did not become ready" >&2
+            exit 1
+          fi
+
+          # Run passive ZAP baseline against container service name inside isolated Docker network
+          # ZAP exit codes: 0 = PASS, 2 = WARN (info/low alerts), 1/3 = FAIL/ERROR
+          set +e
+          docker run --rm \
+            --network "${NET_NAME}" \
+            -v "${ART_DIR}:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py \
+            -t "http://${APP_NAME}:8080" \
+            -J zap-baseline.json \
+            -r zap-baseline.html \
+            -w zap-baseline.md \
+            -I > "${ART_DIR}/zap-stdout.txt" 2> "${ART_DIR}/zap-stderr.txt"
+          ZAP_RC=$?
+          set -e
+
+          python3 - "${ART_DIR}/zap-baseline.json" "${ZAP_RC}" "${IMAGE_TO_SCAN}" <<'PY' > "${ART_DIR}/dast-summary.json"
+          import json, sys, pathlib
+          p = pathlib.Path(sys.argv[1])
+          rc = int(sys.argv[2])
+          img = sys.argv[3]
+          if not p.is_file():
+              print(json.dumps({"status": "FAIL", "error": "missing zap-baseline.json", "zap_rc": rc}, indent=2))
+              sys.exit(2)
+          data = json.loads(p.read_text(encoding="utf-8"))
+          alerts = []
+          high_or_med = []
+          for site in data.get("site", []):
+              for a in site.get("alerts", []):
+                  risk = int(a.get("riskcode", 0))
+                  entry = {
+                      "pluginid": a.get("pluginid"),
+                      "name": a.get("name"),
+                      "riskcode": risk,
+                      "riskdesc": a.get("riskdesc"),
+                      "count": a.get("count"),
+                  }
+                  alerts.append(entry)
+                  if risk >= 2:
+                      high_or_med.append(entry)
+          summary = {
+              "scan_type": "OWASP ZAP Baseline (passive only; does not replace active LR11 DAST)",
+              "target": "http://filecrypt:8080 (ephemeral CI Docker bridge network)",
+              "image_scanned": img,
+              "zap_exit_code": rc,
+              "total_alert_types": len(alerts),
+              "high_or_medium_alerts": high_or_med,
+              "alerts": alerts,
+              "status": "PASS" if rc in (0, 2) and not high_or_med else "FAIL",
+          }
+          print(json.dumps(summary, indent=2))
+          if summary["status"] != "PASS":
+              sys.exit(1)
+          PY
+          cat "${ART_DIR}/dast-summary.json"
+
+      - name: Upload DAST artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dast-ci-report
+          path: artifacts/dast/
+          retention-days: 7
+          if-no-files-found: error

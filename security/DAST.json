@@ -1,0 +1,45 @@
+{
+  "site": "http://127.0.0.1:8080",
+  "routes": {
+    "GET": [
+      "/",
+      "/app.js",
+      "/style.css"
+    ],
+    "POST": [
+      "/api/keys",
+      "/api/encrypt",
+      "/api/decrypt"
+    ]
+  },
+  "roles": [
+    "local browser user"
+  ],
+  "authentication": "none",
+  "external_sites": [],
+  "version": "2.17.1",
+  "passive_mode": "safe",
+  "passive_rules": "../02-runs/after/passive/passive-rules.json",
+  "active_policy_shown_in_desktop": "Dev Standard",
+  "actually_completed_active_rules": "../02-runs/after/active/zap-log.txt",
+  "planned_limits": {
+    "planned_minutes_per_session": 15,
+    "planned_concurrent_requests": 1
+  },
+  "application_limits": {
+    "addr": "127.0.0.1:8080",
+    "max_request_bytes": 22020096,
+    "max_file_bytes": 20971520,
+    "max_key_bytes": 16384,
+    "read_timeout_seconds": 15,
+    "write_timeout_seconds": 30,
+    "max_concurrent": 2
+  },
+  "data": "synthetic fixture and ephemeral key pairs",
+  "stop_conditions": [
+    "outside loopback scope",
+    "server unavailable",
+    "repeated unexpected 5xx",
+    "time budget exceeded"
+  ]
+}

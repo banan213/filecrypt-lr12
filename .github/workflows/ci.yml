@@ -1,0 +1,491 @@
+name: CI/CD Pipeline (LR12)
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_deploy:
+        description: "Deploy verified digest to Render after publish"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  GO_VERSION: "1.26.8"
+  NODE_VERSION: "24"
+  PYTHON_VERSION: "3.12"
+  SEMGREP_VERSION: "1.188.0"
+  GOVULNCHECK_VERSION: "v1.1.4"
+  GITLEAKS_VERSION: "8.24.2"
+
+jobs:
+  unit:
+    name: Unit, Vet, Coverage & Race
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Run unit tests, coverage and race detector
+        shell: bash
+        run: bash scripts/test-unit.sh
+
+      - name: Upload unit artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-report
+          path: artifacts/unit/
+          retention-days: 7
+          if-no-files-found: error
+
+  integration:
+    name: Integration, Limits & Process Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run integration tests
+        shell: bash
+        env:
+          APP_COMMIT: ${{ github.sha }}
+          APP_VERSION: 1.2.0+${{ github.run_number }}
+        run: bash scripts/test-integration.sh
+
+      - name: Upload integration artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-report
+          path: artifacts/integration/
+          retention-days: 7
+          if-no-files-found: error
+
+  e2e:
+    name: Browser E2E (Playwright)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Playwright and Chromium
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install chromium --with-deps
+
+      - name: Run browser E2E suite
+        shell: bash
+        env:
+          APP_COMMIT: ${{ github.sha }}
+          APP_VERSION: 1.2.0+${{ github.run_number }}
+          LR10_BROWSER: bundled
+        run: bash scripts/test-e2e.sh
+
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: artifacts/e2e/
+          retention-days: 7
+          if-no-files-found: error
+
+  sast:
+    name: SAST (Semgrep CE LR11 Policy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pinned Semgrep CE
+        shell: bash
+        run: pip install --no-cache-dir "semgrep==${SEMGREP_VERSION}"
+
+      - name: Run SAST check
+        shell: bash
+        run: bash scripts/scan-sast.sh
+
+      - name: Upload SAST artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sast-report
+          path: artifacts/sast/
+          retention-days: 7
+          if-no-files-found: error
+
+  sca-and-secrets:
+    name: SCA (govulncheck, npm audit) & Secret Scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install govulncheck and gitleaks
+        shell: bash
+        run: |
+          go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
+          rm -f /tmp/gitleaks.tar.gz
+
+      - name: Run SCA scan
+        shell: bash
+        run: bash scripts/scan-sca.sh
+
+      - name: Run secret scan
+        shell: bash
+        run: bash scripts/scan-secrets.sh
+
+      - name: Upload SCA and secrets artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sca-secrets-report
+          path: |
+            artifacts/sca/
+            artifacts/secrets/
+          retention-days: 7
+          if-no-files-found: error
+
+  build-and-verify-image:
+    name: Build & Verify Container Image (linux/amd64)
+    needs: [unit, integration, e2e, sast, sca-and-secrets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      image_id: ${{ steps.build.outputs.image_id }}
+      image_size_bytes: ${{ steps.build.outputs.image_size_bytes }}
+      app_version: ${{ steps.build.outputs.app_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build single verified linux/amd64 image
+        id: build
+        shell: bash
+        run: |
+          mkdir -p artifacts/image
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          APP_VERSION="1.2.0+${SHORT_SHA}"
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          LOCAL_TAG="filecrypt-verified:sha-${SHORT_SHA}"
+
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            --load \
+            --build-arg "APP_VERSION=${APP_VERSION}" \
+            --build-arg "APP_COMMIT=${GITHUB_SHA}" \
+            --build-arg "APP_BUILD_TIME=${BUILD_TIME}" \
+            -t "${LOCAL_TAG}" \
+            .
+
+          IMAGE_ID="$(docker image inspect "${LOCAL_TAG}" --format '{{.Id}}')"
+          IMAGE_SIZE="$(docker image inspect "${LOCAL_TAG}" --format '{{.Size}}')"
+          echo "image_id=${IMAGE_ID}" >> "${GITHUB_OUTPUT}"
+          echo "image_size_bytes=${IMAGE_SIZE}" >> "${GITHUB_OUTPUT}"
+          echo "app_version=${APP_VERSION}" >> "${GITHUB_OUTPUT}"
+
+          cat <<EOF > artifacts/image/build-meta.json
+          {
+            "commit": "${GITHUB_SHA}",
+            "short_sha": "${SHORT_SHA}",
+            "app_version": "${APP_VERSION}",
+            "build_time": "${BUILD_TIME}",
+            "platform": "linux/amd64",
+            "local_tag": "${LOCAL_TAG}",
+            "image_id": "${IMAGE_ID}",
+            "image_size_bytes": ${IMAGE_SIZE},
+            "run_id": "${GITHUB_RUN_ID}"
+          }
+          EOF
+          cat artifacts/image/build-meta.json
+
+      - name: Smoke test built container before publish
+        shell: bash
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          bash scripts/smoke-container.sh "filecrypt-verified:sha-${SHORT_SHA}" "${GITHUB_SHA}" "artifacts/smoke/container-smoke.json"
+
+      - name: Save verified image archive (no rebuild in publish)
+        shell: bash
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          docker save -o artifacts/image/filecrypt-image.tar "filecrypt-verified:sha-${SHORT_SHA}"
+          sha256sum artifacts/image/filecrypt-image.tar > artifacts/image/filecrypt-image.tar.sha256
+
+      - name: Upload image build and smoke reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: container-verify-report
+          path: |
+            artifacts/image/build-meta.json
+            artifacts/image/filecrypt-image.tar.sha256
+            artifacts/smoke/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload verified image tarball for publish job
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-image-tar
+          path: artifacts/image/filecrypt-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish Verified Image to GHCR
+    needs: [build-and-verify-image]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_repo: ${{ steps.push.outputs.image_repo }}
+      image_tag: ${{ steps.push.outputs.image_tag }}
+      image_digest: ${{ steps.push.outputs.image_digest }}
+      image_ref_digest: ${{ steps.push.outputs.image_ref_digest }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download verified image tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-image-tar
+          path: artifacts/image
+
+      - name: Load image, verify Image ID and push to GHCR
+        id: push
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXPECTED_IMAGE_ID: ${{ needs.build-and-verify-image.outputs.image_id }}
+        run: |
+          mkdir -p artifacts/registry
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          LOCAL_TAG="filecrypt-verified:sha-${SHORT_SHA}"
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REPO="ghcr.io/${OWNER_LOWER}/${REPO_LOWER}"
+          IMAGE_TAG="sha-${SHORT_SHA}"
+
+          docker load -i artifacts/image/filecrypt-image.tar
+          LOADED_ID="$(docker image inspect "${LOCAL_TAG}" --format '{{.Id}}')"
+          if [ "${LOADED_ID}" != "${EXPECTED_IMAGE_ID}" ]; then
+            echo "ERROR: loaded Image ID (${LOADED_ID}) != verified Image ID (${EXPECTED_IMAGE_ID})" >&2
+            exit 1
+          fi
+
+          echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          docker tag "${LOCAL_TAG}" "${IMAGE_REPO}:${IMAGE_TAG}"
+          docker push "${IMAGE_REPO}:${IMAGE_TAG}" | tee artifacts/registry/docker-push.log
+
+          REPO_DIGEST="$(docker image inspect "${IMAGE_REPO}:${IMAGE_TAG}" --format '{{index .RepoDigests 0}}')"
+          DIGEST="${REPO_DIGEST#*@}"
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: could not extract valid registry digest from ${REPO_DIGEST}" >&2
+            exit 1
+          fi
+
+          IMAGE_REF_DIGEST="${IMAGE_REPO}@${DIGEST}"
+          echo "image_repo=${IMAGE_REPO}" >> "${GITHUB_OUTPUT}"
+          echo "image_tag=${IMAGE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "image_digest=${DIGEST}" >> "${GITHUB_OUTPUT}"
+          echo "image_ref_digest=${IMAGE_REF_DIGEST}" >> "${GITHUB_OUTPUT}"
+
+          # Remove local copy and pull back by immutable digest to prove registry artifact integrity
+          docker rmi -f "${LOCAL_TAG}" "${IMAGE_REPO}:${IMAGE_TAG}" >/dev/null 2>&1 || true
+          docker pull "${IMAGE_REF_DIGEST}"
+          PULLED_ID="$(docker image inspect "${IMAGE_REF_DIGEST}" --format '{{.Id}}')"
+          PULLED_SIZE="$(docker image inspect "${IMAGE_REF_DIGEST}" --format '{{.Size}}')"
+          if [ "${PULLED_ID}" != "${EXPECTED_IMAGE_ID}" ]; then
+            echo "ERROR: pulled Image ID (${PULLED_ID}) != verified Image ID (${EXPECTED_IMAGE_ID})" >&2
+            exit 1
+          fi
+
+          bash scripts/smoke-container.sh "${IMAGE_REF_DIGEST}" "${GITHUB_SHA}" "artifacts/registry/pulled-digest-smoke.json"
+
+          cat <<EOF > artifacts/registry/publish-meta.json
+          {
+            "run_id": "${GITHUB_RUN_ID}",
+            "commit": "${GITHUB_SHA}",
+            "image_repo": "${IMAGE_REPO}",
+            "image_tag": "${IMAGE_TAG}",
+            "local_image_id": "${EXPECTED_IMAGE_ID}",
+            "pulled_image_id": "${PULLED_ID}",
+            "registry_digest": "${DIGEST}",
+            "image_ref_digest": "${IMAGE_REF_DIGEST}",
+            "image_size_bytes": ${PULLED_SIZE}
+          }
+          EOF
+          cat artifacts/registry/publish-meta.json
+
+      - name: Upload registry publish artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-publish-report
+          path: artifacts/registry/
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy Verified Digest to Render & Smoke
+    needs: [publish]
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_dispatch' || inputs.run_deploy == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: render-deploy-production
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trigger Render deploy for exact registry digest
+        id: trigger
+        shell: bash
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          RENDER_SERVICE_URL: ${{ secrets.RENDER_SERVICE_URL }}
+          IMAGE_REF_DIGEST: ${{ needs.publish.outputs.image_ref_digest }}
+        run: |
+          mkdir -p artifacts/deploy
+          if [ -z "${RENDER_DEPLOY_HOOK_URL}" ] || [ -z "${RENDER_SERVICE_URL}" ]; then
+            echo "ERROR: RENDER_DEPLOY_HOOK_URL and RENDER_SERVICE_URL secrets must be configured" >&2
+            exit 1
+          fi
+
+          ENCODED_IMG="$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "${IMAGE_REF_DIGEST}")"
+          SEP="&"
+          if [[ "${RENDER_DEPLOY_HOOK_URL}" != *"?"* ]]; then
+            SEP="?"
+          fi
+
+          HTTP_CODE="$(curl -sS -o artifacts/deploy/hook-response.raw -w '%{http_code}' -X POST "${RENDER_DEPLOY_HOOK_URL}${SEP}imgURL=${ENCODED_IMG}")"
+          echo "[deploy] Render deploy hook HTTP status: ${HTTP_CODE}"
+
+          python3 - "${HTTP_CODE}" "${IMAGE_REF_DIGEST}" "${GITHUB_SHA}" "${GITHUB_RUN_ID}" <<'PY' > artifacts/deploy/deploy-trigger.json
+          import datetime, json, sys
+          http_code = int(sys.argv[1])
+          image_ref = sys.argv[2]
+          commit = sys.argv[3]
+          run_id = sys.argv[4]
+          raw = open("artifacts/deploy/hook-response.raw", encoding="utf-8", errors="replace").read().strip()
+          parsed = None
+          deploy_id = None
+          try:
+              parsed = json.loads(raw)
+              if isinstance(parsed, dict):
+                  deploy_id = (parsed.get("deploy") or {}).get("id") or parsed.get("id")
+          except Exception:
+              parsed = {"raw_preview": raw[:200]}
+          out = {
+              "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "run_id": run_id,
+              "commit": commit,
+              "image_ref_digest": image_ref,
+              "hook_http_status": http_code,
+              "deployment_id": deploy_id,
+              "hook_response": parsed,
+          }
+          print(json.dumps(out, indent=2))
+          if http_code not in (200, 201, 202):
+              sys.exit(1)
+          PY
+          rm -f artifacts/deploy/hook-response.raw
+          cat artifacts/deploy/deploy-trigger.json
+
+      - name: Post-deploy readiness, version and functional smoke
+        shell: bash
+        env:
+          RENDER_SERVICE_URL: ${{ secrets.RENDER_SERVICE_URL }}
+        run: |
+          bash scripts/smoke-deploy.sh "${RENDER_SERVICE_URL}" "${GITHUB_SHA}" "artifacts/deploy/deploy-smoke.json"
+
+      - name: Upload deploy and smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-report
+          path: artifacts/deploy/
+          retention-days: 7
+          if-no-files-found: error

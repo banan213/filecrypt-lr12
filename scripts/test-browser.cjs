@@ -32,7 +32,8 @@ function jsCoverage(entry) {
 }
 async function suite() {
   const exe=process.argv[2] || 'filecrypt.exe';
-  const browser=await chromium.launch({channel:process.env.LR10_BROWSER || 'chrome',headless:true});
+  const browserChannel = process.env.LR10_BROWSER === 'bundled' ? undefined : (process.env.LR10_BROWSER || 'chrome');
+  const browser=await chromium.launch({...(browserChannel ? {channel: browserChannel} : {}), headless:true});
   try {
     report.browser=browser.version();
     report.playwright=require('playwright/package.json').version;

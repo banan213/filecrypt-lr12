@@ -1,0 +1,109 @@
+name: Rollback Render to Previous Digest
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "Previous verified GHCR digest (sha256:...)"
+        required: true
+        type: string
+      expected_commit:
+        description: "Full 40-char commit SHA of the previous image"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render-deploy-production
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Rollback to Previous Verified Digest
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trigger Render rollback by immutable digest
+        shell: bash
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          RENDER_SERVICE_URL: ${{ secrets.RENDER_SERVICE_URL }}
+          TARGET_DIGEST: ${{ inputs.image_digest }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          mkdir -p artifacts/rollback
+          if [[ ! "${TARGET_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "ERROR: image_digest must match sha256:<64 hex chars>" >&2
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "ERROR: expected_commit must be a 40-char hex commit SHA" >&2
+            exit 1
+          fi
+
+          OWNER_LOWER="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REF="ghcr.io/${OWNER_LOWER}/${REPO_LOWER}@${TARGET_DIGEST}"
+          ENCODED_IMG="$(python3 -c 'import urllib.parse, sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "${IMAGE_REF}")"
+
+          SEP="&"
+          if [[ "${RENDER_DEPLOY_HOOK_URL}" != *"?"* ]]; then
+            SEP="?"
+          fi
+
+          HTTP_CODE="$(curl -sS -o artifacts/rollback/hook-response.raw -w '%{http_code}' -X POST "${RENDER_DEPLOY_HOOK_URL}${SEP}imgURL=${ENCODED_IMG}")"
+          echo "[rollback] Render deploy hook HTTP status: ${HTTP_CODE}"
+
+          python3 - "${HTTP_CODE}" "${IMAGE_REF}" "${EXPECTED_COMMIT}" "${GITHUB_RUN_ID}" <<'PY' > artifacts/rollback/rollback-trigger.json
+          import datetime, json, sys
+          http_code = int(sys.argv[1])
+          image_ref = sys.argv[2]
+          commit = sys.argv[3]
+          run_id = sys.argv[4]
+          raw = open("artifacts/rollback/hook-response.raw", encoding="utf-8", errors="replace").read().strip()
+          parsed = None
+          deploy_id = None
+          try:
+              parsed = json.loads(raw)
+              if isinstance(parsed, dict):
+                  deploy_id = (parsed.get("deploy") or {}).get("id") or parsed.get("id")
+          except Exception:
+              parsed = {"raw_preview": raw[:200]}
+          out = {
+              "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "run_id": run_id,
+              "target_commit": commit,
+              "image_ref_digest": image_ref,
+              "hook_http_status": http_code,
+              "deployment_id": deploy_id,
+              "hook_response": parsed,
+          }
+          print(json.dumps(out, indent=2))
+          if http_code not in (200, 201, 202):
+              sys.exit(1)
+          PY
+          rm -f artifacts/rollback/hook-response.raw
+          cat artifacts/rollback/rollback-trigger.json
+
+      - name: Verify rollback via post-deploy smoke
+        shell: bash
+        env:
+          RENDER_SERVICE_URL: ${{ secrets.RENDER_SERVICE_URL }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: |
+          bash scripts/smoke-deploy.sh "${RENDER_SERVICE_URL}" "${EXPECTED_COMMIT}" "artifacts/rollback/rollback-smoke.json"
+
+      - name: Upload rollback artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rollback-report
+          path: artifacts/rollback/
+          retention-days: 7
+          if-no-files-found: error

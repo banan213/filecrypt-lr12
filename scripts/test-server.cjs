@@ -19,7 +19,7 @@ async function withServer(executable, configChanges, test) {
     const configPath = path.join(root, 'config.json');
     await fs.writeFile(configPath, JSON.stringify(config));
     proc = spawn(path.resolve(executable), ['-config', configPath], {
-      windowsHide: true, env: {...process.env, TEMP: root, TMP: root}, stdio: ['ignore','pipe','pipe']
+      windowsHide: true, env: {...process.env, TEMP: root, TMP: root, TMPDIR: root}, stdio: ['ignore','pipe','pipe']
     });
     stopped = once(proc, 'close');
     let output = '';

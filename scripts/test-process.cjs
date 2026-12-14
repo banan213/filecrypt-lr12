@@ -75,7 +75,7 @@ async function main(){
   return withServer(exe,{},async(url,root,child)=>{
    const t=await pendingFile(url,root);
    try{
-    const stopped=once(child,'close');child.kill();await stopped;
+    const stopped=once(child,'close');child.kill('SIGKILL');await stopped;
     const leftovers=await fs.readdir(t.dir);assert.equal(leftovers.length,1);
     assert.equal(path.dirname(t.dir),root);assert.match(path.basename(t.dir),/^lab09-session-/);
     await fs.rm(t.dir,{recursive:true});
